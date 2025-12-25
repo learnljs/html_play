@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>圣诞树</title>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --gold: #d4af37;
+      --cream: #fceea7;
+      --black: #000000;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--black);
+      color: var(--cream);
+      font-family: "Times New Roman", serif;
+    }
+    #three-canvas { display: block; width: 100vw; height: 100vh; }
+
+    #loader {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--gold);
+      z-index: 20;
+      transition: opacity 0.6s ease;
+    }
+    #loader.hidden { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 40px;
+      height: 40px;
+      border: 2px solid rgba(212, 175, 55, 0.2);
+      border-top: 2px solid var(--gold);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin-bottom: 12px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    #vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 50% 40%, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.3) 55%, rgba(0, 0, 0, 0.8) 100%),
+        radial-gradient(circle at 50% 60%, rgba(212, 175, 55, 0.08), rgba(0, 0, 0, 0) 60%);
+      mix-blend-mode: screen;
+    }
+
+    #hand-panel {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      width: 190px;
+      height: 150px;
+      border: 1px solid rgba(212, 175, 55, 0.6);
+      border-radius: 12px;
+      background: rgba(6, 6, 8, 0.6);
+      box-shadow: 0 0 20px rgba(212, 175, 55, 0.2);
+      overflow: hidden;
+      pointer-events: none;
+    }
+    #hand-panel .label {
+      position: absolute;
+      left: 10px;
+      top: 8px;
+      font-size: 11px;
+      letter-spacing: 2px;
+      color: rgba(252, 238, 167, 0.7);
+      z-index: 2;
+    }
+    #hand-canvas { width: 100%; height: 100%; display: block; }
+    #cv-hidden {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      opacity: 0;
+      pointer-events: none;
+      width: 160px;
+      height: 120px;
+    }
+    #cv-hidden canvas,
+    #cv-hidden video {
+      width: 160px;
+      height: 120px;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="loader">
+    <div class="spinner"></div>
+    <div>LOADING HOLIDAY MAGIC</div>
+  </div>
+
+  <div id="vignette"></div>
+  <div id="hand-panel">
+    <div class="label">HAND TRACK</div>
+    <canvas id="hand-canvas" width="160" height="120"></canvas>
+  </div>
+
+  <div id="cv-hidden">
+    <video id="webcam" autoplay playsinline></video>
+    <canvas id="cv-canvas" width="160" height="120"></canvas>
+  </div>
+  <canvas id="three-canvas"></canvas>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+    import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+    import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+    import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+    import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+    import { HandLandmarker, FilesetResolver } from "@mediapipe/tasks-vision";
+
+    const STATE = {
+      mode: "TREE",
+      handX: 0.5,
+      handY: 0.5,
+      hasHand: false
+    };
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas: document.getElementById("three-canvas"),
+      antialias: true
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.toneMapping = THREE.ReinhardToneMapping;
+    renderer.toneMappingExposure = 2.2;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 200);
+    camera.position.set(0, 2, 50);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.45, 0.4, 0.7));
+    composer.addPass(new OutputPass());
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambient);
+
+    const innerLight = new THREE.PointLight(0xffa045, 2, 120);
+    innerLight.position.set(0, 6, 0);
+    scene.add(innerLight);
+
+    const spotWarm = new THREE.SpotLight(0xffd27a, 1200, 300, Math.PI / 6, 0.4, 1);
+    spotWarm.position.set(30, 40, 40);
+    scene.add(spotWarm);
+
+    const spotCool = new THREE.SpotLight(0x7aa0ff, 600, 300, Math.PI / 6, 0.4, 1);
+    spotCool.position.set(-30, 20, -30);
+    scene.add(spotCool);
+
+    const mainGroup = new THREE.Group();
+    mainGroup.position.y = 1.2;
+    scene.add(mainGroup);
+
+    class HolidayParticles {
+      constructor() {
+        this.total = 3000;
+        this.positions = new Float32Array(this.total * 3);
+        this.targets = new Float32Array(this.total * 3);
+        this.colors = new Float32Array(this.total * 3);
+        this.twinkle = new Float32Array(this.total);
+        this.spin = new Float32Array(this.total);
+
+        this.geometry = new THREE.BufferGeometry();
+        this.geometry.setAttribute("position", new THREE.BufferAttribute(this.positions, 3));
+        this.geometry.setAttribute("color", new THREE.BufferAttribute(this.colors, 3));
+
+        const material = new THREE.PointsMaterial({
+          size: 0.22,
+          color: 0xffffff,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.95,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+        this.points = new THREE.Points(this.geometry, material);
+        mainGroup.add(this.points);
+
+        for (let i = 0; i < this.total; i++) {
+          const t = i / (this.total - 1);
+          const base = new THREE.Color(0x7b5a1f).lerp(new THREE.Color(0xfceea7), t);
+          this.colors[i * 3] = base.r;
+          this.colors[i * 3 + 1] = base.g;
+          this.colors[i * 3 + 2] = base.b;
+          this.twinkle[i] = Math.random() * Math.PI * 2;
+          this.spin[i] = (Math.random() - 0.5) * 0.02;
+        }
+
+        this.setMode("TREE");
+      }
+
+      setMode(mode) {
+        STATE.mode = mode;
+        const maxRadius = 7.5;
+        for (let i = 0; i < this.total; i++) {
+          const t = i / (this.total - 1);
+          if (mode === "TREE") {
+            const radius = maxRadius * (1 - t);
+            const angle = t * 18 * Math.PI + t * t * 6;
+            const jitter = (1 - t) * 0.6;
+            this.targets[i * 3] = Math.cos(angle) * radius + (Math.random() - 0.5) * jitter;
+            this.targets[i * 3 + 1] = t * 18 - 9 + (Math.random() - 0.5) * 0.4;
+            this.targets[i * 3 + 2] = Math.sin(angle) * radius + (Math.random() - 0.5) * jitter;
+          } else if (mode === "SCATTER") {
+            const r = 8 + Math.random() * 12;
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(2 * Math.random() - 1);
+            this.targets[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+            this.targets[i * 3 + 1] = r * Math.cos(phi) * 0.8;
+            this.targets[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+          } else if (mode === "FOCUS") {
+            const r = 12 + Math.random() * 8;
+            const theta = Math.random() * Math.PI * 2;
+            this.targets[i * 3] = Math.cos(theta) * r;
+            this.targets[i * 3 + 1] = (Math.random() - 0.5) * 10;
+            this.targets[i * 3 + 2] = Math.sin(theta) * r;
+          }
+        }
+        this.geometry.attributes.position.needsUpdate = true;
+      }
+
+      update(time) {
+        for (let i = 0; i < this.total; i++) {
+          const idx = i * 3;
+          this.positions[idx] += (this.targets[idx] - this.positions[idx]) * 0.08;
+          this.positions[idx + 1] += (this.targets[idx + 1] - this.positions[idx + 1]) * 0.08;
+          this.positions[idx + 2] += (this.targets[idx + 2] - this.positions[idx + 2]) * 0.08;
+
+          if (STATE.mode === "SCATTER") {
+            const x = this.positions[idx];
+            const z = this.positions[idx + 2];
+            const angle = this.spin[i];
+            this.positions[idx] = x * Math.cos(angle) - z * Math.sin(angle);
+            this.positions[idx + 2] = x * Math.sin(angle) + z * Math.cos(angle);
+          }
+
+          const glow = 0.75 + Math.sin(time * 0.002 + this.twinkle[i]) * 0.25;
+          this.colors[idx] *= 0.98;
+          this.colors[idx + 1] *= 0.98;
+          this.colors[idx + 2] *= 0.98;
+          this.colors[idx] += glow * 0.02;
+          this.colors[idx + 1] += glow * 0.02;
+          this.colors[idx + 2] += glow * 0.02;
+        }
+        this.geometry.attributes.position.needsUpdate = true;
+        this.geometry.attributes.color.needsUpdate = true;
+      }
+    }
+
+    function createRibbon() {
+      const points = 420;
+      const positions = new Float32Array(points * 3);
+      for (let i = 0; i < points; i++) {
+        const t = i / (points - 1);
+        const radius = 7.2 * (1 - t);
+        const angle = t * 10 * Math.PI;
+        positions[i * 3] = Math.cos(angle) * radius;
+        positions[i * 3 + 1] = t * 18 - 9;
+        positions[i * 3 + 2] = Math.sin(angle) * radius;
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      const material = new THREE.PointsMaterial({
+        size: 0.28,
+        color: 0xfceea7,
+        transparent: true,
+        opacity: 0.65,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const ribbon = new THREE.Points(geometry, material);
+      mainGroup.add(ribbon);
+      return ribbon;
+    }
+
+    function createStar() {
+      const geo = new THREE.OctahedronGeometry(0.8, 0);
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xfff2c4,
+        emissive: 0xf8d77c,
+        emissiveIntensity: 1.8,
+        metalness: 0.8,
+        roughness: 0.2
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.y = 9.8;
+      mainGroup.add(mesh);
+      return mesh;
+    }
+
+    let focusPhoto = null;
+
+    const particles = new HolidayParticles();
+    const ribbon = createRibbon();
+    const star = createStar();
+
+    function setMode(mode) {
+      if (STATE.mode !== mode) {
+        particles.setMode(mode);
+      }
+    }
+
+    const handCanvas = document.getElementById("hand-canvas");
+    const handCtx = handCanvas.getContext("2d");
+    const cvCanvas = document.getElementById("cv-canvas");
+    const cvCtx = cvCanvas.getContext("2d");
+    const video = document.getElementById("webcam");
+    let handLandmarker = null;
+    let visionError = "";
+    let lastVideoTime = -1;
+    let lastLandmarks = null;
+
+    async function createLandmarker(fileset, delegate) {
+      return HandLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm/hand_landmarker.task",
+          delegate
+        },
+        runningMode: "VIDEO",
+        numHands: 1,
+        minHandDetectionConfidence: 0.6,
+        minHandPresenceConfidence: 0.6,
+        minTrackingConfidence: 0.6
+      });
+    }
+
+    async function initVision() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+        video.srcObject = stream;
+        await video.play();
+
+        const fileset = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+        );
+        try {
+          handLandmarker = await createLandmarker(fileset, "GPU");
+        } catch (gpuErr) {
+          handLandmarker = await createLandmarker(fileset, "CPU");
+        }
+      } catch (err) {
+        visionError = err && err.message ? err.message : "Camera or vision init blocked.";
+        handLandmarker = null;
+      }
+    }
+
+    function drawHand(landmarks) {
+      handCtx.clearRect(0, 0, handCanvas.width, handCanvas.height);
+      if (video.readyState < 2) {
+        handCtx.fillStyle = "rgba(0,0,0,0.6)";
+        handCtx.fillRect(0, 0, handCanvas.width, handCanvas.height);
+        handCtx.fillStyle = "#fceea7";
+        handCtx.font = "12px Cinzel, serif";
+        handCtx.fillText(visionError ? "VISION BLOCKED" : "WAITING FOR CAMERA", 10, 70);
+        return;
+      }
+
+      cvCtx.clearRect(0, 0, cvCanvas.width, cvCanvas.height);
+      cvCtx.drawImage(video, 0, 0, cvCanvas.width, cvCanvas.height);
+
+      handCtx.save();
+      handCtx.scale(-1, 1);
+      handCtx.drawImage(video, -handCanvas.width, 0, handCanvas.width, handCanvas.height);
+      handCtx.restore();
+      if (!landmarks) return;
+
+      const pairs = [
+        [0,1],[1,2],[2,3],[3,4],
+        [0,5],[5,6],[6,7],[7,8],
+        [0,9],[9,10],[10,11],[11,12],
+        [0,13],[13,14],[14,15],[15,16],
+        [0,17],[17,18],[18,19],[19,20]
+      ];
+      handCtx.strokeStyle = "#d4af37";
+      handCtx.lineWidth = 2;
+      handCtx.lineCap = "round";
+      pairs.forEach(([a, b]) => {
+        const pa = landmarks[a];
+        const pb = landmarks[b];
+        const ax = (1 - pa.x) * handCanvas.width;
+        const ay = pa.y * handCanvas.height;
+        const bx = (1 - pb.x) * handCanvas.width;
+        const by = pb.y * handCanvas.height;
+        handCtx.beginPath();
+        handCtx.moveTo(ax, ay);
+        handCtx.lineTo(bx, by);
+        handCtx.stroke();
+      });
+      handCtx.fillStyle = "#fceea7";
+      landmarks.forEach((p) => {
+        const px = (1 - p.x) * handCanvas.width;
+        const py = p.y * handCanvas.height;
+        handCtx.beginPath();
+        handCtx.arc(px, py, 2.5, 0, Math.PI * 2);
+        handCtx.fill();
+      });
+    }
+
+    function processGestures(landmarks) {
+      if (!landmarks) {
+        STATE.hasHand = false;
+        return;
+      }
+      STATE.hasHand = true;
+
+      const thumb = landmarks[4];
+      const index = landmarks[8];
+      const wrist = landmarks[0];
+      const tips = [landmarks[8], landmarks[12], landmarks[16], landmarks[20]];
+
+      const pinchDist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+      const avgTipDist = tips.reduce((sum, t) => sum + Math.hypot(t.x - wrist.x, t.y - wrist.y), 0) / tips.length;
+
+      if (pinchDist < 0.05) {
+        setMode("FOCUS");
+      } else if (avgTipDist < 0.25) {
+        setMode("TREE");
+      } else if (avgTipDist > 0.4) {
+        setMode("SCATTER");
+      }
+
+      STATE.handX = 1 - landmarks[9].x;
+      STATE.handY = landmarks[9].y;
+    }
+
+    function updateFocusPhoto() {}
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const time = performance.now();
+
+      if (video.readyState >= 2 && handLandmarker) {
+        if (video.currentTime !== lastVideoTime) {
+          lastVideoTime = video.currentTime;
+          const results = handLandmarker.detectForVideo(video, time);
+          lastLandmarks = results.landmarks && results.landmarks[0] ? results.landmarks[0] : null;
+        }
+      }
+
+      drawHand(lastLandmarks);
+      processGestures(lastLandmarks);
+
+      if (STATE.hasHand) {
+        const targetY = (STATE.handX - 0.5) * 1.8;
+        const targetX = (0.5 - STATE.handY) * 0.9;
+        mainGroup.rotation.y += (targetY - mainGroup.rotation.y) * 0.08;
+        mainGroup.rotation.x += (targetX - mainGroup.rotation.x) * 0.08;
+      }
+
+      if (ribbon) {
+        ribbon.rotation.y += 0.0025;
+      }
+      if (star) {
+        star.rotation.y += 0.01;
+        star.rotation.z += 0.008;
+        star.scale.setScalar(1 + Math.sin(time * 0.003) * 0.08);
+      }
+
+      particles.update(time);
+      updateFocusPhoto();
+      composer.render();
+    }
+
+    function onResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      composer.setSize(window.innerWidth, window.innerHeight);
+    }
+    window.addEventListener("resize", onResize);
+
+    (async () => {
+      const loader = document.getElementById("loader");
+      await initVision();
+      loader.classList.add("hidden");
+      setTimeout(() => loader.remove(), 800);
+      if (visionError) {
+        console.warn("Vision init failed:", visionError);
+      }
+      animate();
+    })();
+  </script>
+</body>
+</html>
